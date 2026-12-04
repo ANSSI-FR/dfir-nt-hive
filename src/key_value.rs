@@ -330,7 +330,7 @@ where
                     _ => unreachable!(),
                 },
                 len => Err(NtHiveError::InvalidWordSize {
-                    datatype: "dword".to_string(),
+                    datatype: "dword".into(),
                     offset: self.hive.offset_of_field(&data),
                     actual: len,
                 }),
@@ -339,7 +339,7 @@ where
             // We got a Big Data structure and this can only happen if the data
             // is much longer than a single DWORD.
             Err(NtHiveError::InvalidWordSize {
-                datatype: "dword".to_string(),
+                datatype: "dword".into(),
                 offset: self
                     .hive
                     .offset_of_data_offset(self.header().data_offset.get() as usize),
@@ -381,7 +381,7 @@ where
                 4 => Ok(u32::from_le_bytes(data.try_into().unwrap()) as u64),
                 8 => Ok(u64::from_le_bytes(data.try_into().unwrap()) as u64),
                 len => Err(NtHiveError::InvalidWordSize {
-                    datatype: "qword".to_string(),
+                    datatype: "qword".into(),
                     offset: self.hive.offset_of_field(&data),
                     actual: len,
                 }),
@@ -390,7 +390,7 @@ where
             // We got a Big Data structure and this can only happen if the data
             // is much longer than a single QWORD.
             Err(NtHiveError::InvalidWordSize {
-                datatype: "qword".to_string(),
+                datatype: "qword".into(),
                 offset: self
                     .hive
                     .offset_of_data_offset(self.header().data_offset.get() as usize),

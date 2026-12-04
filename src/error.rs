@@ -1,9 +1,17 @@
 // Copyright 2019-2025 Colin Finck <colin@reactos.org>
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#[cfg(feature = "alloc")]
+use alloc::string::String;
 use thiserror::Error;
 
 use crate::key_value::KeyValueDataType;
+
+// Existing callers with `alloc` can still supply an owned diagnostic.
+#[cfg(feature = "alloc")]
+type DiagnosticText = String;
+#[cfg(not(feature = "alloc"))]
+type DiagnosticText = &'static str;
 
 /// Central result type of nt-hive.
 pub type Result<T, E = NtHiveError> = core::result::Result<T, E>;
@@ -25,7 +33,7 @@ pub enum NtHiveError {
     },
     #[error("The {datatype} at offset {offset:#010x} should have a size of 0, 2, 4 or 8 bytes, but it has {actual} bytes")]
     InvalidWordSize {
-        datatype: String,
+        datatype: DiagnosticText,
         offset: usize,
         actual: usize,
     },
@@ -49,7 +57,7 @@ pub enum NtHiveError {
     },
     #[error("While extracting {origin}, the size field at offset {offset:#010x} specifies {expected} bytes, but only {actual} bytes are left in the slice")]
     InvalidSizeField {
-        origin: String,
+        origin: DiagnosticText,
         offset: usize,
         expected: usize,
         actual: usize,

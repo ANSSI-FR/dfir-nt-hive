@@ -27,6 +27,8 @@ mod key_node;
 mod key_value;
 mod key_values_list;
 mod leaf;
+#[cfg(feature = "alloc")]
+mod replay;
 mod string;
 mod subkeys_list;
 
@@ -38,6 +40,8 @@ pub use crate::key_node::*;
 pub use crate::key_value::*;
 pub use crate::key_values_list::*;
 pub use crate::leaf::*;
+#[cfg(feature = "alloc")]
+pub use crate::replay::*;
 pub use crate::string::*;
 pub use crate::subkeys_list::*;
 

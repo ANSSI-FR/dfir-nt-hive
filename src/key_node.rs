@@ -6,6 +6,8 @@ use core::mem;
 use core::ops::Range;
 use core::ptr;
 
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 use bitflags::bitflags;
 use zerocopy::byteorder::LittleEndian;
 use zerocopy::{
@@ -344,7 +346,8 @@ impl KeyNodeItemRange {
         header.timestamp.get()
     }
 
-    fn security_descriptor<'h, B>(&self, hive: &'h Hive<B>) -> Option<Result<Vec<u8>>>
+    #[cfg(feature = "alloc")]
+    fn security_descriptor<B>(&self, hive: &Hive<B>) -> Option<Result<Vec<u8>>>
     where
         B: SplitByteSlice,
     {
@@ -368,7 +371,7 @@ impl KeyNodeItemRange {
             end: cell_range.end,
         };
         if range.is_empty() {
-            Some(Ok(vec![]))
+            Some(Ok(Vec::new()))
         } else {
             let bytes = &hive.data[range];
             Some(Ok(bytes.to_vec()))
@@ -507,11 +510,12 @@ where
         self.item_range.timestamp(self.hive)
     }
 
-    ///returns the security bytes
+    /// Returns the security descriptor bytes.
+    #[cfg(feature = "alloc")]
     pub fn security_descriptor(&self) -> Result<Vec<u8>> {
         match self.item_range.security_descriptor(self.hive) {
             Some(a) => a,
-            None => Ok(vec![]),
+            None => Ok(Vec::new()),
         }
     }
 

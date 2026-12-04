@@ -40,39 +40,74 @@ pub enum HiveMinorVersion {
 
 #[allow(dead_code)]
 #[repr(u32)]
-enum HiveFileTypes {
+pub(crate) enum HiveFileTypes {
     Primary = 0,
     Log = 1,
     External = 2,
+    IncrementalLog = 6,
 }
 
 #[repr(u32)]
-enum HiveFileFormats {
+pub(crate) enum HiveFileFormats {
     Memory = 1,
 }
 
-#[allow(dead_code)]
+/// The first sector of a hive base block is shared by primary and log files.
 #[derive(FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
-#[repr(packed)]
-struct HiveBaseBlock {
-    signature: [u8; 4],
-    primary_sequence_number: U32<LittleEndian>,
-    secondary_sequence_number: U32<LittleEndian>,
-    timestamp: U64<LittleEndian>,
-    major_version: U32<LittleEndian>,
-    minor_version: U32<LittleEndian>,
-    file_type: U32<LittleEndian>,
-    file_format: U32<LittleEndian>,
-    root_cell_offset: U32<LittleEndian>,
-    data_size: U32<LittleEndian>,
-    clustering_factor: U32<LittleEndian>,
+#[repr(C)]
+pub(crate) struct HiveBaseBlockPrefix {
+    pub(crate) signature: [u8; 4],
+    pub(crate) primary_sequence_number: U32<LittleEndian>,
+    pub(crate) secondary_sequence_number: U32<LittleEndian>,
+    pub(crate) timestamp: U64<LittleEndian>,
+    pub(crate) major_version: U32<LittleEndian>,
+    pub(crate) minor_version: U32<LittleEndian>,
+    pub(crate) file_type: U32<LittleEndian>,
+    pub(crate) file_format: U32<LittleEndian>,
+    pub(crate) root_cell_offset: U32<LittleEndian>,
+    pub(crate) data_size: U32<LittleEndian>,
+    pub(crate) clustering_factor: U32<LittleEndian>,
     file_name: [U16<LittleEndian>; 32],
-    padding_1: [u8; 396],
-    checksum: U32<LittleEndian>,
+    pub(crate) resource_manager_id: [u8; 16],
+    log_id: [u8; 16],
+    pub(crate) flags: U32<LittleEndian>,
+    transaction_manager_id: [u8; 16],
+    pub(crate) guid_signature: [u8; 4],
+    padding_1: [u8; 340],
+    pub(crate) checksum: U32<LittleEndian>,
+}
+
+impl HiveBaseBlockPrefix {
+    pub(crate) fn sequences(&self) -> (u32, u32) {
+        (
+            self.primary_sequence_number.get(),
+            self.secondary_sequence_number.get(),
+        )
+    }
+
+    pub(crate) fn calculated_checksum(&self) -> u32 {
+        let fields = &self.as_bytes()[..offset_of!(Self, checksum)];
+        let checksum = fields.chunks_exact(4).fold(0, |checksum, dword| {
+            checksum ^ u32::from_le_bytes(dword.try_into().unwrap())
+        });
+        match checksum {
+            0 => 1,
+            u32::MAX => u32::MAX - 1,
+            checksum => checksum,
+        }
+    }
+}
+
+#[derive(FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
+#[repr(C)]
+struct HiveBaseBlock {
+    prefix: HiveBaseBlockPrefix,
     padding_2: [u8; 3576],
     boot_type: U32<LittleEndian>,
     boot_recover: U32<LittleEndian>,
 }
+
+pub(crate) const PRIMARY_BASE_BLOCK_SIZE: usize = mem::size_of::<HiveBaseBlock>();
 
 /// Root structure describing a registry hive.
 pub struct Hive<B: SplitByteSlice> {
@@ -104,7 +139,7 @@ where
         let (base_block, data) =
             Ref::from_prefix(bytes).map_err(|_| NtHiveError::InvalidHeaderSize {
                 offset: 0,
-                expected: mem::size_of::<HiveBaseBlock>(),
+                expected: PRIMARY_BASE_BLOCK_SIZE,
                 actual: length,
             })?;
 
@@ -192,26 +227,26 @@ where
 
     /// Calculate a data offset's offset from the very beginning of the hive bytes.
     pub(crate) fn offset_of_data_offset(&self, data_offset: usize) -> usize {
-        data_offset + mem::size_of::<HiveBaseBlock>()
+        data_offset + PRIMARY_BASE_BLOCK_SIZE
     }
 
     /// Returns the major version of this hive.
     ///
     /// The only known value is `1`.
     pub fn major_version(&self) -> u32 {
-        self.base_block.major_version.get()
+        self.base_block.prefix.major_version.get()
     }
 
     /// Returns the minor version of this hive.
     ///
     /// You can feed this value to [`HiveMinorVersion::n`] to find out whether this is a known version.
     pub fn minor_version(&self) -> u32 {
-        self.base_block.minor_version.get()
+        self.base_block.prefix.minor_version.get()
     }
 
     /// Returns the root [`KeyNode`] of this hive.
     pub fn root_key_node(&self) -> Result<KeyNode<'_, B>> {
-        let root_cell_offset = self.base_block.root_cell_offset.get();
+        let root_cell_offset = self.base_block.prefix.root_cell_offset.get();
         let cell_range = self.cell_range_from_data_offset(root_cell_offset)?;
         KeyNode::from_cell_range(self, cell_range)
     }
@@ -233,25 +268,8 @@ where
     }
 
     fn validate_checksum(&self) -> Result<()> {
-        let checksum_offset = offset_of!(HiveBaseBlock, checksum);
-
-        // Calculate the XOR-32 checksum of all bytes preceding the checksum field.
-        let mut calculated_checksum = 0;
-        for dword_bytes in
-            Ref::bytes(&self.base_block)[..checksum_offset].chunks(mem::size_of::<u32>())
-        {
-            let dword = u32::from_le_bytes(dword_bytes.try_into().unwrap());
-            calculated_checksum ^= dword;
-        }
-
-        if calculated_checksum == 0 {
-            calculated_checksum += 1;
-        } else if calculated_checksum == u32::MAX {
-            calculated_checksum -= 1;
-        }
-
-        // Compare the calculated checksum with the stored one.
-        let checksum = self.base_block.checksum.get();
+        let calculated_checksum = self.base_block.prefix.calculated_checksum();
+        let checksum = self.base_block.prefix.checksum.get();
         if checksum == calculated_checksum {
             Ok(())
         } else {
@@ -263,7 +281,7 @@ where
     }
 
     fn validate_clustering_factor(&self) -> Result<()> {
-        let clustering_factor = self.base_block.clustering_factor.get();
+        let clustering_factor = self.base_block.prefix.clustering_factor.get();
         let expected_clustering_factor = 1;
 
         if clustering_factor == expected_clustering_factor {
@@ -277,13 +295,13 @@ where
     }
 
     fn validate_data_size(&self) -> Result<()> {
-        let data_size = self.base_block.data_size.get() as usize;
+        let data_size = self.base_block.prefix.data_size.get() as usize;
         let expected_alignment = 4096;
 
         // The data size must be a multiple of 4096 bytes
         if data_size % expected_alignment != 0 {
             return Err(NtHiveError::InvalidSizeFieldAlignment {
-                offset: self.offset_of_field(&self.base_block.data_size),
+                offset: self.offset_of_field(&self.base_block.prefix.data_size),
                 size: data_size,
                 expected_alignment,
             });
@@ -293,7 +311,7 @@ where
         if data_size > self.data.len() {
             return Err(NtHiveError::InvalidSizeField {
                 origin: "validate data size int the hive header".into(),
-                offset: self.offset_of_field(&self.base_block.data_size),
+                offset: self.offset_of_field(&self.base_block.prefix.data_size),
                 expected: data_size,
                 actual: self.data.len(),
             });
@@ -303,7 +321,7 @@ where
     }
 
     fn validate_file_format(&self) -> Result<()> {
-        let file_format = self.base_block.file_format.get();
+        let file_format = self.base_block.prefix.file_format.get();
         let expected_file_format = HiveFileFormats::Memory as u32;
 
         if file_format == expected_file_format {
@@ -317,7 +335,7 @@ where
     }
 
     fn validate_file_type(&self) -> Result<()> {
-        let file_type = self.base_block.file_type.get();
+        let file_type = self.base_block.prefix.file_type.get();
         let expected_file_type = HiveFileTypes::Primary as u32;
 
         if file_type == expected_file_type {
@@ -331,8 +349,8 @@ where
     }
 
     fn validate_sequence_numbers(&self) -> Result<()> {
-        let primary_sequence_number = self.base_block.primary_sequence_number.get();
-        let secondary_sequence_number = self.base_block.secondary_sequence_number.get();
+        let (primary_sequence_number, secondary_sequence_number) =
+            self.base_block.prefix.sequences();
 
         if primary_sequence_number == secondary_sequence_number {
             Ok(())
@@ -345,7 +363,7 @@ where
     }
 
     fn validate_signature(&self) -> Result<()> {
-        let signature = &self.base_block.signature;
+        let signature = &self.base_block.prefix.signature;
         let expected_signature = b"regf";
 
         if signature == expected_signature {
@@ -385,7 +403,7 @@ where
     }
 
     pub(crate) fn root_key_node_mut(&mut self) -> Result<KeyNodeMut<'_, B>> {
-        let root_cell_offset = self.base_block.root_cell_offset.get();
+        let root_cell_offset = self.base_block.prefix.root_cell_offset.get();
         let cell_range = self.cell_range_from_data_offset(root_cell_offset)?;
         KeyNodeMut::from_cell_range(self, cell_range)
     }
