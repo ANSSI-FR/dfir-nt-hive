@@ -510,6 +510,12 @@ where
         self.item_range.timestamp(self.hive)
     }
 
+    /// Returns the hive-relative cell offset of this key's security descriptor.
+    /// Keys in the same hive may share a descriptor at this offset.
+    pub fn security_descriptor_offset(&self) -> u32 {
+        self.item_range.header(self.hive).key_security_offset.get()
+    }
+
     /// Returns the security descriptor bytes.
     #[cfg(feature = "alloc")]
     pub fn security_descriptor(&self) -> Result<Vec<u8>> {
